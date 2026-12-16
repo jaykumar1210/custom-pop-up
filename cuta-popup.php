@@ -3,7 +3,7 @@
  * Plugin Name: CUTA Custom Pop-up
  * Plugin URI: https://cutaactu.ca
  * Description: A customizable pop-up plugin for CUTA website with professional transit industry styling
- * Version: 1.0.0
+ * Version: 1.0.1
  * Author: Jay Kumar
  */
 
@@ -29,8 +29,9 @@ class CUTAPopup {
     }
     
     public function enqueue_scripts() {
-        wp_enqueue_script('cuta-popup-js', plugin_dir_url(__FILE__) . 'cuta-popup.js', array('jquery'), '1.0.0', true);
-        wp_enqueue_style('cuta-popup-css', plugin_dir_url(__FILE__) . 'cuta-popup.css', array(), '1.0.0');
+        if (!$this->should_show_popup()) return;
+        wp_enqueue_script('cuta-popup-js', plugin_dir_url(__FILE__) . 'cuta-popup.js', array('jquery'), '1.0.1', true);
+        wp_enqueue_style('cuta-popup-css', plugin_dir_url(__FILE__) . 'cuta-popup.css', array(), '1.0.1');
         
         // Localize script for AJAX
         wp_localize_script('cuta-popup-js', 'cuta_popup_ajax', array(
@@ -60,9 +61,9 @@ class CUTAPopup {
         
         ?>
         <div id="cuta-popup-overlay" class="cuta-popup-overlay" style="--primary-color: <?php echo esc_attr($primary_color); ?>; --secondary-color: <?php echo esc_attr($secondary_color); ?>; --accent-color: <?php echo esc_attr($accent_color); ?>; --text-color: <?php echo esc_attr($text_color); ?>;" data-delay="<?php echo esc_attr($delay); ?>">
-            <div class="cuta-popup-container">
+            <div class="cuta-popup-container" role="dialog" aria-modal="true" aria-labelledby="cuta-popup-title" tabindex="-1">
                 <div class="cuta-popup-header">
-                    <button class="cuta-popup-close" type="button">&times;</button>
+                    <button class="cuta-popup-close" type="button" aria-label="Close pop-up">&times;</button>
                 </div>
                 <div class="cuta-popup-content">
                     <div class="cuta-popup-icon">
@@ -70,11 +71,11 @@ class CUTAPopup {
                             <path d="M3 13H11L14 21L21 7L13 11L10 3L3 13Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                     </div>
-                    <h2 class="cuta-popup-title"><?php echo wp_kses_post($title); ?></h2>
-                    <p class="cuta-popup-text"><?php echo wp_kses_post($content); ?></p>
-                 <?php if ( ! empty( $button_url ) && ! empty( $button_text ) ) : ?>
+                    <h2 class="cuta-popup-title" id="cuta-popup-title"><?php echo wp_kses_post($title); ?></h2>
+                    <div class="cuta-popup-text"><?php echo wp_kses_post($content); ?></div>
                     <div class="cuta-popup-buttons">
-                        <a href="<?php echo esc_url( $button_url ); ?>" class="cuta-popup-btn cuta-popup-btn-primary" target="_blank">
+                    <?php if ( ! empty( $button_url ) && ! empty( $button_text ) ) : ?>
+                        <a href="<?php echo esc_url( $button_url ); ?>" class="cuta-popup-btn cuta-popup-btn-primary" target="_blank" rel="noopener noreferrer">
                             <?php echo esc_html( $button_text ); ?>
                         </a>
                 <?php endif; ?>
@@ -96,7 +97,7 @@ class CUTAPopup {
         
         // Check if popup is enabled
         $options = get_option('cuta_popup_settings');
-        $enabled = isset($options['popup_enabled']) ? $options['popup_enabled'] : true;
+        $enabled = !empty($options['popup_enabled']);
         
         return $enabled;
     }
@@ -105,9 +106,9 @@ class CUTAPopup {
         check_ajax_referer('cuta_popup_nonce', 'nonce');
         
         // Set cookie for 30 days
-        // setcookie('cuta_popup_dismissed', '1', time() + (30 * DAY_IN_SECONDS), COOKIEPATH, COOKIE_DOMAIN);
+        setcookie('cuta_popup_dismissed', '1', time() + (30 * DAY_IN_SECONDS), COOKIEPATH ?: '/', COOKIE_DOMAIN, is_ssl(), true);
         
-        wp_die();
+        wp_send_json_success();
     }
     
     public function add_admin_menu() {
@@ -121,7 +122,7 @@ class CUTAPopup {
     }
     
     public function settings_init() {
-        register_setting('cuta_popup_settings', 'cuta_popup_settings');
+        register_setting('cuta_popup_settings', 'cuta_popup_settings', array('sanitize_callback' => array($this, 'sanitize_settings')));
         
         add_settings_section(
             'cuta_popup_section',
@@ -156,6 +157,22 @@ class CUTAPopup {
         }
     }
     
+    public function sanitize_settings($input) {
+        $input = is_array($input) ? $input : array();
+        $clean = array(
+            'popup_enabled' => empty($input['popup_enabled']) ? 0 : 1,
+            'popup_title' => sanitize_text_field($input['popup_title'] ?? ''),
+            'popup_content' => wp_kses_post($input['popup_content'] ?? ''),
+            'button_text' => sanitize_text_field($input['button_text'] ?? ''),
+            'button_url' => esc_url_raw($input['button_url'] ?? ''),
+            'popup_delay' => min(60, max(0, (int)($input['popup_delay'] ?? 3))),
+        );
+        foreach (array('primary_color'=>'#0066cc','secondary_color'=>'#004499','accent_color'=>'#00aa44','text_color'=>'#333333') as $key=>$default) {
+            $clean[$key] = sanitize_hex_color($input[$key] ?? '') ?: $default;
+        }
+        return $clean;
+    }
+
     public function field_callback($args) {
         $options = get_option('cuta_popup_settings');
         $field = $args['field'];
@@ -163,7 +180,7 @@ class CUTAPopup {
         
         // Set default values
         $defaults = array(
-            'popup_enabled' => '1',
+            'popup_enabled' => '0',
             'popup_title' => '',
             'popup_content' => '',
             'button_text' => '',
@@ -175,7 +192,7 @@ class CUTAPopup {
             'text_color' => '#333333'
         );
         
-        if (empty($value) && isset($defaults[$field])) {
+        if (!isset($options[$field]) && isset($defaults[$field])) {
             $value = $defaults[$field];
         }
         
@@ -226,265 +243,3 @@ class CUTAPopup {
 // Initialize the plugin
 new CUTAPopup();
 
-// Create CSS file content
-function cuta_popup_create_css_file() {
-    $css_content = '
-/* CUTA Pop-up Styles */
-.cuta-popup-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    background: rgba(0, 0, 0, 0.7);
-    backdrop-filter: blur(5px);
-    z-index: 999999;
-    display: none;
-    justify-content: center;
-    align-items: center;
-    animation: fadeIn 0.3s ease-in-out;
-}
-
-.cuta-popup-overlay.show {
-    display: flex;
-}
-
-.cuta-popup-container {
-    background: white;
-    border-radius: 12px;
-    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-    max-width: 480px;
-    width: 90%;
-    max-height: 90vh;
-    overflow-y: auto;
-    position: relative;
-    animation: slideUp 0.4s ease-out;
-}
-
-.cuta-popup-header {
-    position: relative;
-    padding: 15px 20px 0;
-}
-
-.cuta-popup-close {
-    position: absolute;
-    top: 15px;
-    right: 20px;
-    background: none;
-    border: none;
-    font-size: 28px;
-    color: #999;
-    cursor: pointer;
-    padding: 0;
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: all 0.3s ease;
-}
-
-.cuta-popup-close:hover {
-    background: #f5f5f5;
-    color: #666;
-    transform: scale(1.1);
-}
-
-.cuta-popup-content {
-    padding: 20px 30px 30px;
-    text-align: center;
-}
-
-.cuta-popup-icon {
-    color: var(--primary-color, #0066cc);
-    margin-bottom: 20px;
-}
-
-.cuta-popup-icon svg {
-    display: block;
-    margin: 0 auto;
-}
-
-.cuta-popup-title {
-    font-size: 28px;
-    font-weight: bold;
-    color: var(--text-color, #333);
-    margin: 0 0 15px 0;
-    line-height: 1.3;
-}
-
-.cuta-popup-text {
-    font-size: 16px;
-    color: var(--text-color, #333);
-    line-height: 1.6;
-    margin: 0 0 25px 0;
-    opacity: 0.8;
-}
-
-.cuta-popup-buttons {
-    display: flex;
-    gap: 12px;
-    justify-content: center;
-    flex-wrap: wrap;
-}
-
-.cuta-popup-btn {
-    padding: 12px 24px;
-    border: none;
-    border-radius: 8px;
-    font-size: 16px;
-    font-weight: 600;
-    text-decoration: none;
-    cursor: pointer;
-    transition: all 0.3s ease;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 140px;
-}
-
-.cuta-popup-btn-primary {
-    background: var(--primary-color, #0066cc);
-    color: white;
-}
-
-.cuta-popup-btn-primary:hover {
-    background: var(--secondary-color, #004499);
-    transform: translateY(-2px);
-    box-shadow: 0 8px 25px rgba(0, 102, 204, 0.3);
-    color: white;
-    text-decoration: none;
-}
-
-.cuta-popup-btn-secondary {
-    background: transparent;
-    color: var(--text-color, #333);
-    border: 2px solid #ddd;
-}
-
-.cuta-popup-btn-secondary:hover {
-    background: #f5f5f5;
-    border-color: #bbb;
-    transform: translateY(-1px);
-}
-
-@keyframes fadeIn {
-    from { opacity: 0; }
-    to { opacity: 1; }
-}
-
-@keyframes slideUp {
-    from {
-        opacity: 0;
-        transform: translateY(50px) scale(0.9);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
-}
-
-@media (max-width: 600px) {
-    .cuta-popup-container {
-        margin: 20px;
-        width: calc(100% - 40px);
-    }
-    
-    .cuta-popup-content {
-        padding: 15px 20px 25px;
-    }
-    
-    .cuta-popup-title {
-        font-size: 24px;
-    }
-    
-    .cuta-popup-text {
-        font-size: 15px;
-    }
-    
-    .cuta-popup-buttons {
-        flex-direction: column;
-        align-items: stretch;
-    }
-    
-    .cuta-popup-btn {
-        width: 100%;
-        min-width: auto;
-    }
-}
-';
-
-    // Create CSS file in plugin directory
-    $css_file = plugin_dir_path(__FILE__) . 'cuta-popup.css';
-    file_put_contents($css_file, $css_content);
-}
-
-// Create JS file content
-function cuta_popup_create_js_file() {
-    $js_content = '
-jQuery(document).ready(function($) {
-    var popup = $("#cuta-popup-overlay");
-    var delay = parseInt(popup.data("delay")) * 1000 || 3000;
-    
-    // Show popup after delay
-    setTimeout(function() {
-        popup.addClass("show");
-    }, delay);
-    
-    // Close popup handlers
-    $(".cuta-popup-close, .cuta-popup-dismiss").on("click", function(e) {
-        e.preventDefault();
-        closePopup();
-    });
-    
-    // Close on overlay click
-    popup.on("click", function(e) {
-        if (e.target === this) {
-            closePopup();
-        }
-    });
-    
-    // Close on escape key
-    $(document).on("keydown", function(e) {
-        if (e.keyCode === 27 && popup.hasClass("show")) {
-            closePopup();
-        }
-    });
-    
-    function closePopup() {
-        popup.removeClass("show");
-        
-        // Send AJAX request to dismiss popup
-        $.ajax({
-            url: cuta_popup_ajax.ajax_url,
-            type: "POST",
-            data: {
-                action: "cuta_popup_dismiss",
-                nonce: cuta_popup_ajax.nonce
-            }
-        });
-    }
-});
-';
-
-    // Create JS file in plugin directory
-    $js_file = plugin_dir_path(__FILE__) . 'cuta-popup.js';
-    file_put_contents($js_file, $js_content);
-}
-
-// Create files on activation
-register_activation_hook(__FILE__, 'cuta_popup_activate');
-function cuta_popup_activate() {
-    cuta_popup_create_css_file();
-    cuta_popup_create_js_file();
-}
-
-// Create files if they don't exist
-if (!file_exists(plugin_dir_path(__FILE__) . 'cuta-popup.css')) {
-    cuta_popup_create_css_file();
-}
-if (!file_exists(plugin_dir_path(__FILE__) . 'cuta-popup.js')) {
-    cuta_popup_create_js_file();
-}
-?>
